@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>無限マルチマップシステム 【描く用】</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #e0e5ec; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; user-select: none; }
+        
+        #topbar { position: fixed; top: 0; left: 0; right: 0; height: 50px; background: #ffffff; box-shadow: 0 2px 5px rgba(0,0,0,0.1); display: flex; align-items: center; padding: 0 20px; gap: 15px; z-index: 10; font-size: 14px; }
+        .divider { width: 1px; height: 30px; background: #ddd; }
+        
+        #toolbar { position: fixed; top: 60px; left: 10px; background: #ffffff; box-shadow: 0 2px 5px rgba(0,0,0,0.1); border-radius: 8px; display: flex; flex-direction: column; padding: 10px; gap: 10px; z-index: 10; }
+        .tool-btn { width: 40px; height: 40px; border: none; border-radius: 6px; background: #f0f0f0; cursor: pointer; font-size: 18px; transition: 0.2s; display: flex; justify-content: center; align-items: center; position: relative; }
+        .tool-btn:hover { background: #e0e0e0; }
+        .tool-btn.active { background: #3498db; color: white; box-shadow: inset 0 2px 4px rgba(0,0,0,0.2); }
+        input[type="color"] { width: 40px; height: 40px; padding: 0; border: none; border-radius: 6px; cursor: pointer; }
+
+        select, input[type="text"] { padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px; outline: none; }
+        button.action-btn { padding: 6px 15px; border: none; border-radius: 4px; background: #2ecc71; color: white; cursor: pointer; font-weight: bold; }
+        button.action-btn:hover { background: #27ae60; }
+        
+        button.delete-btn { padding: 6px 12px; border: none; border-radius: 4px; background: #e74c3c; color: white; cursor: pointer; font-weight: bold; display: none; }
+        button.delete-btn:hover { background: #c0392b; }
+        
+        button.rename-btn { padding: 6px 12px; border: none; border-radius: 4px; background: #f39c12; color: white; cursor: pointer; font-weight: bold; display: none; }
+        button.rename-btn:hover { background: #d35400; }
+        
+        button.undo-btn { padding: 6px 12px; border: 1px solid #ccc; border-radius: 4px; background: #ffffff; cursor: pointer; font-weight: bold; font-size: 14px; display: flex; align-items: center; gap: 4px; }
+        button.undo-btn:hover { background: #f5f5f5; }
+        button.undo-btn:active { background: #e0e0e0; box-shadow: inset 0 1px 3px rgba(0,0,0,0.1); }
+        
+        canvas { display: block; background-color: #ffffff; cursor: crosshair; }
+        #cursorCoords { position: fixed; background: rgba(0, 0, 0, 0.6); color: rgba(255, 255, 255, 0.9); padding: 4px 8px; border-radius: 4px; pointer-events: none; font-size: 12px; display: none; z-index: 100; font-family: monospace; }
+        
+        #zoomDisplay { font-weight: bold; color: #555; width: 60px; text-align: right; }
+        .file-input-label { cursor: pointer; display: flex; justify-content: center; align-items: center; width: 100%; height: 100%; }
+    </style>
+</head>
+<body>
+
+    <div id="topbar">
+        <b>描画レイヤー:</b>
+        <select id="mapSelect"><option value="">-- 地図を選択 --</option></select>
+        <button class="rename-btn" id="renameMapBtn" title="地図の名前を変更">名前変更</button>
+        <button class="delete-btn" id="deleteMapBtn" title="この地図自体を消去">削除</button>
+        
+        <input type="text" id="newMapName" placeholder="新規作成..." style="width: 100px;">
+        <button class="action-btn" id="createMapBtn">追加</button>
+        
+        <div class="divider"></div>
+        
+        <button class="undo-btn" id="btnUndo" title="戻る (Undo)">↩️ 戻る</button>
+        
+        <div class="divider"></div>
+        
+        <b>重ねる地図:</b>
+        <select id="overlayMapSelect"><option value="">-- なし --</option></select>
+        <span>透明度: <input type="range" id="overlayOpacity" min="0.1" max="1" step="0.1" value="0.5"></span>
+        
+        <div class="divider"></div>
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;" title="(0,0)位置の太いガイドラインを表示します">
+            <input type="checkbox" id="toggleAxes" checked> 基準線
+        </label>
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;" title="チェックを入れると、マス目のグリッド線がドットの手前（最前面）に表示されます">
+            <input type="checkbox" id="toggleGridFront"> 副線を前面に
+        </label>
+        <span id="zoomDisplay">100%</span>
+    </div>
+
+    <div id="toolbar">
+        <input type="color" id="colorPicker" value="#000000" title="色を選択">
+        <button class="tool-btn active" id="btnPen" title="ペン">✏️</button>
+        <button class="tool-btn" id="btnEraser" title="消しゴム">🧽</button>
+        <button class="tool-btn" id="btnSpoit" title="スポイト">💧</button>
+        <button class="tool-btn" id="btnReplaceColor" title="指定した色をすべて一括置換">🪣</button>
+        <button class="tool-btn" id="btnSelect" title="画像を動かす・変形する (選択中にF:最前面 / B:最後面)">🚏</button>
+        <button class="tool-btn" title="画像を追加">
+            <label class="file-input-label" for="imageInput">🖼️</label>
+        </button>
+        <input type="file" id="imageInput" accept="image/*" style="display: none;">
+        
+        <div style="height: 15px;"></div>
+        <button class="tool-btn" id="btnCenter" title="(0,0)へ戻る">🎯</button>
+        <button class="tool-btn" id="btnClear" title="全消去" style="background:#ff7675;">🗑️</button>
+    </div>
+
+    <div id="cursorCoords">(0, 0)</div>
+    <canvas id="pixelCanvas"></canvas>
+
+    <script>
+        const firebaseConfig = { databaseURL: "https://aaaaa-316e3-default-rtdb.firebaseio.com/" };
+        firebase.initializeApp(firebaseConfig);
+        const database = firebase.database();
+
+        const canvas = document.getElementById('pixelCanvas');
+        const ctx = canvas.getContext('2d');
+        const cursorCoords = document.getElementById('cursorCoords');
+        const zoomDisplay = document.getElementById('zoomDisplay');
+
+        const mapSelect = document.getElementById('mapSelect');
+        const deleteMapBtn = document.getElementById('deleteMapBtn');
+        const renameMapBtn = document.getElementById('renameMapBtn');
+        const overlayMapSelect = document.getElementById('overlayMapSelect');
+        const newMapName = document.getElementById('newMapName');
+        const createMapBtn = document.getElementById('createMapBtn');
+        const colorPicker = document.getElementById('colorPicker');
+        const overlayOpacity = document.getElementById('overlayOpacity');
+        const toggleAxes = document.getElementById('toggleAxes');
+        const toggleGridFront = document.getElementById('toggleGridFront');
+        const imageInput = document.getElementById('imageInput');
+
+        let currentTool = 'pen'; 
+        const tools = {
+            pen: document.getElementById('btnPen'),
+            eraser: document.getElementById('btnEraser'),
+            spoit: document.getElementById('btnSpoit'),
+            replaceColor: document.getElementById('btnReplaceColor'),
+            select: document.getElementById('btnSelect')
+        };
+
+        function setTool(toolName) {
+            currentTool = toolName;
+            Object.values(tools).forEach(btn => btn.classList.remove('active'));
+            if(tools[toolName]) tools[toolName].classList.add('active');
+            if(toolName !== 'select') selectedImageId = null;
+            draw();
+        }
+        tools.pen.addEventListener('click', () => setTool('pen'));
+        tools.eraser.addEventListener('click', () => setTool('eraser'));
+        tools.spoit.addEventListener('click', () => setTool('spoit'));
+        tools.replaceColor.addEventListener('click', () => setTool('replaceColor'));
+        tools.select.addEventListener('click', () => setTool('select'));
+        toggleAxes.addEventListener('change', draw);
+        toggleGridFront.addEventListener('change', draw);
+
+        const baseGridSize = 16; 
+        let scale = 1, offsetX = 0, offsetY = 0;
+        let isDrawing = false, isPanning = false, startX, startY;
+        let lastGridPos = null; 
+        let pixels = {}, overlayPixels = {}, mapImages = {}; 
+        let currentMapId = "", overlayMapId = "";
+
+        let undoStack = [];
+        let currentStroke = null;
+        
+        let selectedImageId = null;
+        let isTransforming = null; 
+        let transformStart = {};
+        let imageCache = {}; 
+
+        function resizeCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; draw(); }
+        window.addEventListener('resize', resizeCanvas);
+
+        document.getElementById('btnCenter').addEventListener('click', () => {
+            offsetX = 0; offsetY = 0; scale = 1;
+            updateZoomDisplay(); draw();
+        });
+
+        document.getElementById('btnUndo').addEventListener('click', () => {
+            if (undoStack.length === 0 || !currentMapId) return;
+            const lastAction = undoStack.pop();
+            
+            if (lastAction.type === 'image') {
+                if (lastAction.prevData === null) {
+                    database.ref('maps_images/' + currentMapId + '/' + lastAction.id).remove();
+                } else {
+                    database.ref('maps_images/' + currentMapId + '/' + lastAction.id).set(lastAction.prevData);
+                }
+                selectedImageId = null;
+                return;
+            } else if (lastAction.type === 'image_order') {
+                database.ref('maps_images/' + currentMapId).set(lastAction.prevData);
+                draw();
+                return;
+            }
+
+            for (let key in lastAction) {
+                const previousColor = lastAction[key];
+                if (previousColor === null) {
+                    database.ref('maps_data/' + currentMapId + '/' + key).remove();
+                } else {
+                    database.ref('maps_data/' + currentMapId + '/' + key).set(previousColor);
+                }
+            }
+        });
+
+        function updateZoomDisplay() { zoomDisplay.innerText = Math.round(scale * 100) + '%'; }
+
+        database.ref('maps_list').on('value', (snapshot) => {
+            const maps = snapshot.val() || {};
+            const optionsHTML = '<option value="">-- 選択 --</option>' + Object.keys(maps).map(id => `<option value="${id}">${maps[id].name}</option>`).join('');
+            mapSelect.innerHTML = optionsHTML;
+            
+            if(currentMapId && maps[currentMapId]) {
+                mapSelect.value = currentMapId;
+                deleteMapBtn.style.display = 'inline-block';
+                renameMapBtn.style.display = 'inline-block'; 
+            } else {
+                currentMapId = "";
+                deleteMapBtn.style.display = 'none';
+                renameMapBtn.style.display = 'none'; 
+            }
+            
+            overlayMapSelect.innerHTML = '<option value="">-- なし --</option>' + Object.keys(maps).map(id => `<option value="${id}">${maps[id].name}</option>`).join('');
+            if(overlayMapId && maps[overlayMapId]) overlayMapSelect.value = overlayMapId;
+        });
+
+        createMapBtn.addEventListener('click', () => {
+            const name = newMapName.value.trim();
+            if(!name) return;
+            const newMapRef = database.ref('maps_list').push();
+            newMapRef.set({ name: name });
+            newMapName.value = "";
+            mapSelect.value = newMapRef.key;
+            mapSelect.dispatchEvent(new Event('change'));
+        });
+
+        imageInput.addEventListener('change', (e) => {
+            if (!currentMapId) { alert("画像を配置する地図を先に選択してください。"); return; }
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                const img = new Image();
+                img.onload = function() {
+                    const imgId = database.ref('maps_images/' + currentMapId).push().key;
+                    const orderTimestamp = Date.now();
+                    const imgData = {
+                        src: event.target.result,
+                        x: -offsetX / scale - 150, 
+                        y: -offsetY / scale - (img.height * (300 / img.width)) / 2,
+                        w: img.width > 300 ? 300 : img.width,
+                        h: img.width > 300 ? (img.height * (300 / img.width)) : img.height,
+                        angle: 0,
+                        zOrder: orderTimestamp
+                    };
+                    
+                    undoStack.push({ type: 'image', id: imgId, prevData: null });
+                    database.ref('maps_images/' + currentMapId + '/' + imgId).set(imgData);
+                    selectedImageId = imgId;
+                    setTool('select');
+                };
+                img.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+            imageInput.value = ""; 
+        });
+
+        mapSelect.addEventListener('change', (e) => {
+            if(currentMapId) {
+                database.ref('maps_data/' + currentMapId).off();
+                database.ref('maps_images/' + currentMapId).off();
+            }
+            currentMapId = e.target.value;
+            pixels = {};
+            mapImages = {};
+            undoStack = []; 
+            selectedImageId = null;
+            if(currentMapId) {
+                deleteMapBtn.style.display = 'inline-block';
+                renameMapBtn.style.display = 'inline-block';
+                database.ref('maps_data/' + currentMapId).on('value', (snapshot) => { pixels = snapshot.val() || {}; draw(); });
+                database.ref('maps_images/' + currentMapId).on('value', (snapshot) => { mapImages = snapshot.val() || {}; draw(); });
+            } else { 
+                deleteMapBtn.style.display = 'none';
+                renameMapBtn.style.display = 'none';
+                draw(); 
+            }
+        });
+
+        overlayMapSelect.addEventListener('change', (e) => {
+            if(overlayMapId) database.ref('maps_data/' + overlayMapId).off();
+            overlayMapId = e.target.value;
+            overlayPixels = {};
+            if(overlayMapId) {
+                database.ref('maps_data/' + overlayMapId).on('value', (snapshot) => { overlayPixels = snapshot.val() || {}; draw(); });
+            } else { draw(); }
+        });
+        overlayOpacity.addEventListener('input', draw);
+
+        function drawGridLines(startGridX, endGridX, startGridY, endGridY) {
+            ctx.strokeStyle = '#e5e5e5';
+            ctx.lineWidth = 1 / scale; 
+            ctx.beginPath();
+            for (let x = startGridX; x <= endGridX; x++) { ctx.moveTo(x * baseGridSize, startGridY * baseGridSize); ctx.lineTo(x * baseGridSize, endGridY * baseGridSize); }
+            for (let y = startGridY; y <= endGridY; y++) { ctx.moveTo(startGridX * baseGridSize, y * baseGridSize); ctx.lineTo(endGridX * baseGridSize, y * baseGridSize); }
+            ctx.stroke();
+        }
+
+        function getSortedImages() {
+            return Object.keys(mapImages).map(id => {
+                return { id: id, data: mapImages[id] };
+            }).sort((a, b) => {
+                return (a.data.zOrder || 0) - (b.data.zOrder || 0);
+            });
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.save();
+            ctx.translate(canvas.width / 2 + offsetX, canvas.height / 2 + offsetY);
+            ctx.scale(scale, scale);
+
+            const startGridX = Math.floor((-canvas.width / 2 - offsetX) / scale / baseGridSize);
+            const endGridX = Math.ceil((canvas.width / 2 - offsetX) / scale / baseGridSize);
+            const startGridY = Math.floor((-canvas.height / 2 - offsetY) / scale / baseGridSize);
+            const endGridY = Math.ceil((canvas.height / 2 - offsetY) / scale / baseGridSize);
+
+            if (!toggleGridFront.checked) { drawGridLines(startGridX, endGridX, startGridY, endGridY); }
+
+            const sortedImages = getSortedImages();
+            for (let item of sortedImages) {
+                const id = item.id;
+                const imgData = item.data;
+                if (!imageCache[id]) {
+                    imageCache[id] = new Image();
+                    imageCache[id].src = imgData.src;
+                    imageCache[id].onload = draw;
+                }
+                if (imageCache[id].complete) {
+                    ctx.save();
+                    ctx.translate(imgData.x + imgData.w / 2, imgData.y + imgData.h / 2);
+                    ctx.rotate((imgData.angle * Math.PI) / 180);
+                    ctx.drawImage(imageCache[id], -imgData.w / 2, -imgData.h / 2, imgData.w, imgData.h);
+                    ctx.restore();
+                }
+            }
+
+            for (let key in pixels) {
+                const [x, y] = key.split(',').map(Number);
+                ctx.fillStyle = pixels[key];
+                ctx.fillRect(x * baseGridSize, y * baseGridSize, baseGridSize + 0.5, baseGridSize + 0.5);
+            }
+
+            if (overlayMapId) {
+                ctx.save();
+                ctx.globalAlpha = overlayOpacity.value; 
+                for (let key in overlayPixels) {
+                    const [x, y] = key.split(',').map(Number);
+                    ctx.fillStyle = overlayPixels[key];
+                    ctx.fillRect(x * baseGridSize, y * baseGridSize, baseGridSize + 0.5, baseGridSize + 0.5);
+                }
+                ctx.restore();
+            }
+
+            if (toggleGridFront.checked) { drawGridLines(startGridX, endGridX, startGridY, endGridY); }
+
+            if (toggleAxes.checked) {
+                ctx.strokeStyle = '#cccccc'; ctx.lineWidth = 2 / scale; ctx.beginPath();
+                ctx.moveTo(0, startGridY * baseGridSize); ctx.lineTo(0, endGridY * baseGridSize);
+                ctx.moveTo(baseGridSize, startGridY * baseGridSize); ctx.lineTo(baseGridSize, endGridY * baseGridSize);
+                ctx.moveTo(startGridX * baseGridSize, 0); ctx.lineTo(endGridX * baseGridSize, 0);
+                ctx.moveTo(startGridX * baseGridSize, baseGridSize); ctx.lineTo(endGridX * baseGridSize, baseGridSize);
+                ctx.stroke();
+            }
+
+            if (currentTool === 'select' && selectedImageId && mapImages[selectedImageId]) {
+                const imgData = mapImages[selectedImageId];
+                ctx.save();
+                ctx.translate(imgData.x + imgData.w / 2, imgData.y + imgData.h / 2);
+                ctx.rotate((imgData.angle * Math.PI) / 180);
+                
+                ctx.strokeStyle = '#3498db';
+                ctx.lineWidth = 2 / scale;
+                ctx.strokeRect(-imgData.w / 2, -imgData.h / 2, imgData.w, imgData.h);
+
+                const hs = 8 / scale; 
+                ctx.fillStyle = '#ffffff';
+                
+                ctx.fillRect(-imgData.w/2 - hs, -imgData.h/2 - hs, hs*2, hs*2); ctx.strokeRect(-imgData.w/2 - hs, -imgData.h/2 - hs, hs*2, hs*2);
+                ctx.fillRect(imgData.w/2 - hs, -imgData.h/2 - hs, hs*2, hs*2);  ctx.strokeRect(imgData.w/2 - hs, -imgData.h/2 - hs, hs*2, hs*2);
+                ctx.fillRect(-imgData.w/2 - hs, imgData.h/2 - hs, hs*2, hs*2);  ctx.strokeRect(-imgData.w/2 - hs, imgData.h/2 - hs, hs*2, hs*2);
+                ctx.fillRect(imgData.w/2 - hs, imgData.h/2 - hs, hs*2, hs*2);   ctx.strokeRect(imgData.w/2 - hs, imgData.h/2 - hs, hs*2, hs*2);
+
+                ctx.beginPath();
+                ctx.arc(0, -imgData.h/2 - 20/scale, 6/scale, 0, Math.PI*2);
+                ctx.fill(); ctx.stroke();
+                
+                ctx.fillStyle = '#3498db';
+                ctx.font = `${Math.max(12, 14/scale)}px Arial`;
+                ctx.textAlign = 'center';
+                ctx.fillText(`${Math.round(imgData.angle)}°`, 0, -imgData.h/2 - 32/scale);
+
+                ctx.restore();
+            }
+
+            ctx.restore();
+        }
+
+        function getWorldPos(e) {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: (e.clientX - rect.left - canvas.width / 2 - offsetX) / scale,
+                y: (e.clientY - rect.top - canvas.height / 2 - offsetY) / scale
+            };
+        }
+
+        function getGridPos(e) {
+            const wPos = getWorldPos(e);
+            return { x: Math.floor(wPos.x / baseGridSize), y: Math.floor(wPos.y / baseGridSize) };
+        }
+
+        function getHitTest(wX, wY) {
+            if (!currentMapId) return null;
+            
+            if (selectedImageId && mapImages[selectedImageId]) {
+                const img = mapImages[selectedImageId];
+                const rad = (-img.angle * Math.PI) / 180;
+                const relX = wX - (img.x + img.w / 2);
+                const relY = wY - (img.y + img.h / 2);
+                const rotX = relX * Math.cos(rad) - relY * Math.sin(rad);
+                const rotY = relX * Math.sin(rad) + relY * Math.cos(rad);
+
+                const hs = 12 / scale; 
+                if (Math.sqrt(rotX * rotX + (rotY + img.h/2 + 20/scale)*(rotY + img.h/2 + 20/scale)) < hs * 1.5) return { type: 'rotate', id: selectedImageId };
+                if (Math.abs(rotX - (-img.w/2)) < hs && Math.abs(rotY - (-img.h/2)) < hs) return { type: 'resize-tl', id: selectedImageId };
+                if (Math.abs(rotX - (img.w/2)) < hs && Math.abs(rotY - (-img.h/2)) < hs) return { type: 'resize-tr', id: selectedImageId };
+                if (Math.abs(rotX - (-img.w/2)) < hs && Math.abs(rotY - (img.h/2)) < hs) return { type: 'resize-bl', id: selectedImageId };
+                if (Math.abs(rotX - (img.w/2)) < hs && Math.abs(rotY - (img.h/2)) < hs) return { type: 'resize-br', id: selectedImageId };
+                if (rotX >= -img.w/2 && rotX <= img.w/2 && rotY >= -img.h/2 && rotY <= img.h/2) return { type: 'move', id: selectedImageId };
+            }
+
+            const sortedImages = getSortedImages();
+            for (let i = sortedImages.length - 1; i >= 0; i--) {
+                const id = sortedImages[i].id;
+                const img = sortedImages[i].data;
+                const rad = (-img.angle * Math.PI) / 180;
+                const rotX = (wX - (img.x + img.w/2)) * Math.cos(rad) - (wY - (img.y + img.h/2)) * Math.sin(rad);
+                const rotY = (wX - (img.x + img.w/2)) * Math.sin(rad) + (wY - (img.y + img.h/2)) * Math.cos(rad);
+                if (rotX >= -img.w/2 && rotX <= img.w/2 && rotY >= -img.h/2 && rotY <= img.h/2) return { type: 'move', id: id };
+            }
+            return null;
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            const wPos = getWorldPos(e);
+            
+            if (e.button === 0 && currentMapId) {
+                if (currentTool === 'select') {
+                    const hit = getHitTest(wPos.x, wPos.y);
+                    if (hit) {
+                        selectedImageId = hit.id;
+                        isTransforming = hit.type;
+                        const img = mapImages[selectedImageId];
+                        
+                        const rad = (img.angle * Math.PI) / 180;
+                        const cos = Math.cos(rad);
+                        const sin = Math.sin(rad);
+                        
+                        // 各角のワールド座標を取得する内部関数
+                        const getCornerWorld = (localX, localY) => {
+                            return {
+                                x: (img.x + img.w/2) + (localX * cos - localY * sin),
+                                y: (img.y + img.h/2) + (localX * sin + localY * cos)
+                            };
+                        };
+
+                        // 対角の固定点(アンカー)を最初から計算して完全にロックする
+                        let anchor = { x: 0, y: 0 };
+                        let signX = 1, signY = 1;
+
+                        if (hit.type === 'resize-br') { anchor = getCornerWorld(-img.w/2, -img.h/2); signX = 1; signY = 1; }
+                        else if (hit.type === 'resize-bl') { anchor = getCornerWorld(img.w/2, -img.h/2); signX = -1; signY = 1; }
+                        else if (hit.type === 'resize-tr') { anchor = getCornerWorld(-img.w/2, img.h/2); signX = 1; signY = -1; }
+                        else if (hit.type === 'resize-tl') { anchor = getCornerWorld(img.w/2, img.h/2); signX = -1; signY = -1; }
+
+                        transformStart = {
+                            x: img.x, y: img.y, w: img.w, h: img.h, angle: img.angle,
+                            aspect: img.w / img.h,
+                            mouseWnX: wPos.x, mouseWnY: wPos.y,
+                            centerX: img.x + img.w / 2, centerY: img.y + img.h / 2,
+                            anchor: anchor,
+                            signX: signX, signY: signY
+                        };
+                        draw();
+                    } else {
+                        selectedImageId = null;
+                        draw();
+                    }
+                    return;
+                }
+                
+                isDrawing = true; 
+                currentStroke = {}; 
+                const pos = getGridPos(e);
+                lastGridPos = pos;
+                applyTool(pos); 
+            }
+            else if (e.button === 2) { isPanning = true; startX = e.clientX - offsetX; startY = e.clientY - offsetY; }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            const pos = getGridPos(e);
+            const wPos = getWorldPos(e);
+            
+            cursorCoords.style.display = 'block';
+            cursorCoords.style.left = (e.clientX + 15) + 'px';
+            cursorCoords.style.top = (e.clientY + 15) + 'px';
+            cursorCoords.innerText = `(${pos.x}, ${pos.y})`;
+
+            if (currentTool === 'select' && isTransforming && selectedImageId) {
+                const img = mapImages[selectedImageId];
+
+                if (isTransforming === 'move') {
+                    img.x = transformStart.x + (wPos.x - transformStart.mouseWnX);
+                    img.y = transformStart.y + (wPos.y - transformStart.mouseWnY);
+                } else if (isTransforming === 'rotate') {
+                    const currentAngle = Math.atan2(wPos.y - transformStart.centerY, wPos.x - transformStart.centerX);
+                    const startAngle = Math.atan2(transformStart.mouseWnY - transformStart.centerY, transformStart.mouseWnX - transformStart.centerX);
+                    img.angle = transformStart.angle + (currentAngle - startAngle) * 180 / Math.PI;
+                } else if (isTransforming.startsWith('resize')) {
+                    // 固定点(anchor)から現在のマウス位置へのベクトルを求める
+                    const vecX = wPos.x - transformStart.anchor.x;
+                    const vecY = wPos.y - transformStart.anchor.y;
+
+                    // 画像の回転角度に沿ってローカル軸に射影する
+                    const rad = (transformStart.angle * Math.PI) / 180;
+                    const localX = (vecX * Math.cos(rad) + vecY * Math.sin(rad)) * transformStart.signX;
+                    const localY = (-vecX * Math.sin(rad) + vecY * Math.cos(rad)) * transformStart.signY;
+
+                    // アスペクト比を完全に維持しながら、引っ張った分だけ拡大
+                    let newW = localX;
+                    let newH = localX / transformStart.aspect;
+
+                    // 逆方向に引きすぎた場合のクラッシュ防止
+                    if (newW < 10) { newW = 10; newH = 10 / transformStart.aspect; }
+
+                    img.w = newW;
+                    img.h = newH;
+
+                    // 固定点(anchor)が絶対にズレないように、新しい中心位置を逆算する
+                    const cos = Math.cos(rad);
+                    const sin = Math.sin(rad);
+                    const halfW = (img.w / 2) * transformStart.signX;
+                    const halfH = (img.h / 2) * transformStart.signY;
+
+                    const newCenterX = transformStart.anchor.x + (halfW * cos - halfH * sin);
+                    const newCenterY = transformStart.anchor.y + (halfW * sin + halfH * cos);
+
+                    img.x = newCenterX - img.w / 2;
+                    img.y = newCenterY - img.h / 2;
+                }
+                draw();
+                return;
+            }
+
+            if (isDrawing) { 
+                if (currentTool !== 'replaceColor') {
+                    if (lastGridPos) { interpolateDraw(lastGridPos, pos); } 
+                    else { applyTool(pos); }
+                    lastGridPos = pos;
+                }
+            }
+            else if (isPanning) { offsetX = e.clientX - startX; offsetY = e.clientY - startY; draw(); }
+        });
+
+        window.addEventListener('mouseup', () => { 
+            if (currentTool === 'select' && isTransforming && selectedImageId) {
+                const img = mapImages[selectedImageId];
+                undoStack.push({
+                    type: 'image',
+                    id: selectedImageId,
+                    prevData: { x: transformStart.x, y: transformStart.y, w: transformStart.w, h: transformStart.h, angle: transformStart.angle, src: img.src, zOrder: transformStart.zOrder || 0 }
+                });
+                database.ref('maps_images/' + currentMapId + '/' + selectedImageId).set(img);
+                isTransforming = null;
+            }
+
+            if (isDrawing && currentStroke && Object.keys(currentStroke).length > 0) {
+                undoStack.push(currentStroke);
+                if (undoStack.length > 50) undoStack.shift(); 
+            }
+            isDrawing = false; 
+            isPanning = false; 
+            lastGridPos = null; 
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (!currentMapId || currentTool !== 'select' || !selectedImageId || !mapImages[selectedImageId]) return;
+
+            const id = selectedImageId;
+            const key = e.key.toLowerCase();
+
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                undoStack.push({ type: 'image', id: id, prevData: mapImages[id] });
+                database.ref('maps_images/' + currentMapId + '/' + id).remove();
+                selectedImageId = null;
+                draw();
+                return;
+            }
+
+            if (key === 'f') { // 最前面へ移動
+                const sorted = getSortedImages();
+                const maxZ = sorted.length > 0 ? (sorted[sorted.length - 1].data.zOrder || 0) : 0;
+                const newZ = Math.max(maxZ + 1, Date.now());
+                
+                undoStack.push({ type: 'image_order', prevData: JSON.parse(JSON.stringify(mapImages)) });
+                mapImages[id].zOrder = newZ;
+                database.ref('maps_images/' + currentMapId + '/' + id + '/zOrder').set(newZ);
+                draw();
+            }
+            else if (key === 'b') { // 最後面へ移動
+                const sorted = getSortedImages();
+                const minZ = sorted.length > 0 ? (sorted[0].data.zOrder || 0) : 0;
+                const newZ = minZ - 1;
+                
+                undoStack.push({ type: 'image_order', prevData: JSON.parse(JSON.stringify(mapImages)) });
+                mapImages[id].zOrder = newZ;
+                database.ref('maps_images/' + currentMapId + '/' + id + '/zOrder').set(newZ);
+                draw();
+            }
+        });
+
+        canvas.addEventListener('mouseleave', () => { cursorCoords.style.display = 'none'; });
+        canvas.addEventListener('contextmenu', e => e.preventDefault());
+        
+        canvas.addEventListener('wheel', (e) => { 
+            e.preventDefault(); 
+            if (e.deltaY < 0) { scale *= 1.1; } else { scale /= 1.1; } 
+            updateZoomDisplay(); draw(); 
+        }, { passive: false });
+
+        function interpolateDraw(p1, p2) {
+            const x1 = p1.x, y1 = p1.y, x2 = p2.x, y2 = p2.y;
+            const dx = Math.abs(x2 - x1), dy = Math.abs(y2 - y1);
+            const sx = (x1 < x2) ? 1 : -1, sy = (y1 < y2) ? 1 : -1;
+            let err = dx - dy, curX = x1, curY = y1;
+            while (true) {
+                applyTool({ x: curX, y: curY });
+                if (curX === x2 && curY === y2) break;
+                const e2 = 2 * err;
+                if (e2 > -dy) { err -= dy; curX += sx; }
+                if (e2 < dx) { err += dx; curY += sy; }
+            }
+        }
+
+        function applyTool(pos) {
+            const key = `${pos.x},${pos.y}`;
+            if (currentTool === 'spoit') {
+                if (pixels[key]) { colorPicker.value = pixels[key]; setTool('pen'); }
+                return;
+            }
+
+            if (currentTool === 'replaceColor') {
+                const targetColor = pixels[key]; const newColor = colorPicker.value;
+                if (!targetColor || targetColor === newColor) return;
+                let updates = {};
+                for (let k in pixels) {
+                    if (pixels[k] === targetColor) {
+                        currentStroke[k] = targetColor; pixels[k] = newColor; updates[k] = newColor;
+                    }
+                }
+                draw(); database.ref('maps_data/' + currentMapId).update(updates);
+                return;
+            }
+
+            if (currentStroke && !(key in currentStroke)) { currentStroke[key] = pixels[key] || null; }
+
+            if (currentTool === 'pen') {
+                if (pixels[key] !== colorPicker.value) {
+                    pixels[key] = colorPicker.value; draw();
+                    database.ref('maps_data/' + currentMapId + '/' + key).set(colorPicker.value);
+                }
+            } else if (currentTool === 'eraser') {
+                if (pixels[key]) {
+                    delete pixels[key]; draw();
+                    database.ref('maps_data/' + currentMapId + '/' + key).remove();
+                }
+            }
+        }
+
+        document.getElementById('btnClear').addEventListener('click', () => {
+            if(!currentMapId) return;
+            if(confirm("画像を含め、この地図の内容をすべて完全にリセットしますか？")) { 
+                database.ref('maps_data/' + currentMapId).remove(); 
+                database.ref('maps_images/' + currentMapId).remove(); 
+                selectedImageId = null;
+                draw();
+            }
+        });
+
+        resizeCanvas();
+        updateZoomDisplay();
+    </script>
+</body>
+</html>

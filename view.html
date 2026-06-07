@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Infinite Multi-Map System 【Viewer Mode】</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #e0e5ec; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        
+        #topbar { position: fixed; top: 0; left: 0; right: 0; height: 50px; background: rgba(255,255,255,0.95); box-shadow: 0 2px 5px rgba(0,0,0,0.1); display: flex; align-items: center; padding: 0 20px; gap: 15px; z-index: 10; font-size: 14px; }
+        .divider { width: 1px; height: 30px; background: #ddd; }
+        
+        select { padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px; outline: none; }
+        button.action-btn { padding: 6px 15px; border: none; border-radius: 4px; background: #3498db; color: white; cursor: pointer; font-weight: bold; }
+        
+        canvas { display: block; background-color: #ffffff; cursor: move; }
+        #cursorCoords { position: fixed; background: rgba(0, 0, 0, 0.6); color: rgba(255, 255, 255, 0.9); padding: 4px 8px; border-radius: 4px; pointer-events: none; font-size: 12px; display: none; z-index: 100; font-family: monospace; }
+        
+        #zoomDisplay { font-weight: bold; color: #555; width: 60px; text-align: right; }
+        .guide { color: #888; font-size: 12px; margin-left: auto; }
+    </style>
+</head>
+<body>
+
+    <div id="topbar">
+        <b>Display Layer:</b>
+        <select id="mapSelect"><option value="">-- Select Map --</option></select>
+        
+        <div class="divider"></div>
+        
+        <b>Overlay Map:</b>
+        <select id="overlayMapSelect"><option value="">-- None --</option></select>
+        <span>Opacity: <input type="range" id="overlayOpacity" min="0.1" max="1" step="0.1" value="0.5"></span>
+        
+        <div class="divider"></div>
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;" title="Show reference grid lines at (0,0)">
+            <input type="checkbox" id="toggleAxes" checked> Origin Lines
+        </label>
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;" title="Bring grid lines to the very front layer">
+            <input type="checkbox" id="toggleGridFront"> Grid on Front
+        </label>
+        <button class="action-btn" id="btnCenter" title="Recenter to (0,0)">🎯 Center (0,0)</button>
+        <span id="zoomDisplay">100%</span>
+        
+        <span class="guide">Drag: Move View / Scroll: Zoom In/Out</span>
+    </div>
+
+    <div id="cursorCoords">(0, 0)</div>
+    <canvas id="pixelCanvas"></canvas>
+
+    <script>
+        const firebaseConfig = { databaseURL: "https://aaaaa-316e3-default-rtdb.firebaseio.com/" };
+        firebase.initializeApp(firebaseConfig);
+        const database = firebase.database();
+
+        const canvas = document.getElementById('pixelCanvas');
+        const ctx = canvas.getContext('2d');
+        const cursorCoords = document.getElementById('cursorCoords');
+        const zoomDisplay = document.getElementById('zoomDisplay');
+        const mapSelect = document.getElementById('mapSelect');
+        const overlayMapSelect = document.getElementById('overlayMapSelect');
+        const overlayOpacity = document.getElementById('overlayOpacity');
+        const toggleAxes = document.getElementById('toggleAxes');
+        const toggleGridFront = document.getElementById('toggleGridFront');
+
+        const baseGridSize = 16; 
+        let scale = 1, offsetX = 0, offsetY = 0, isPanning = false, startX, startY;
+        
+        let pixels = {}; 
+        let overlayPixels = {}; 
+        let mapImages = {}; 
+        let overlayMapImages = {}; // 💡 追加：重ねる地図用の画像データ変数
+        
+        let currentMapId = "", overlayMapId = "";
+        let imageCache = {};
+
+        function resizeCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; draw(); }
+        window.addEventListener('resize', resizeCanvas);
+
+        document.getElementById('btnCenter').addEventListener('click', () => {
+            offsetX = 0; offsetY = 0; scale = 1;
+            updateZoomDisplay(); draw();
+        });
+
+        function updateZoomDisplay() { zoomDisplay.innerText = Math.round(scale * 100) + '%'; }
+        toggleAxes.addEventListener('change', draw);
+        toggleGridFront.addEventListener('change', draw);
+
+        database.ref('maps_list').on('value', (snapshot) => {
+            const maps = snapshot.val() || {};
+            const optionsHTML = '<option value="">-- Select --</option>' + Object.keys(maps).map(id => `<option value="${id}">${maps[id].name}</option>`).join('');
+            mapSelect.innerHTML = optionsHTML;
+            if(currentMapId && maps[currentMapId]) mapSelect.value = currentMapId;
+            
+            overlayMapSelect.innerHTML = '<option value="">-- None --</option>' + Object.keys(maps).map(id => `<option value="${id}">${maps[id].name}</option>`).join('');
+            if(overlayMapId && maps[overlayMapId]) overlayMapSelect.value = overlayMapId;
+        });
+
+        mapSelect.addEventListener('change', (e) => {
+            if(currentMapId) {
+                database.ref('maps_data/' + currentMapId).off();
+                database.ref('maps_images/' + currentMapId).off();
+            }
+            currentMapId = e.target.value;
+            pixels = {};
+            mapImages = {};
+            if(currentMapId) {
+                database.ref('maps_data/' + currentMapId).on('value', (snapshot) => { pixels = snapshot.val() || {}; draw(); });
+                database.ref('maps_images/' + currentMapId).on('value', (snapshot) => { mapImages = snapshot.val() || {}; draw(); });
+            } 
+            else { draw(); }
+        });
+
+        // 💡 重ねる地図の変更処理（画像データの取得も追加）
+        overlayMapSelect.addEventListener('change', (e) => {
+            if(overlayMapId) {
+                database.ref('maps_data/' + overlayMapId).off();
+                database.ref('maps_images/' + overlayMapId).off(); // 💡 オフにする
+            }
+            overlayMapId = e.target.value;
+            overlayPixels = {};
+            overlayMapImages = {}; // 💡 初期化
+            if(overlayMapId) { 
+                database.ref('maps_data/' + overlayMapId).on('value', (snapshot) => { overlayPixels = snapshot.val() || {}; draw(); }); 
+                database.ref('maps_images/' + overlayMapId).on('value', (snapshot) => { overlayMapImages = snapshot.val() || {}; draw(); }); // 💡 オンにする
+            } 
+            else { draw(); }
+        });
+        overlayOpacity.addEventListener('input', draw);
+
+        // 💡 共通の画像並び替え（zOrder）関数
+        function getSortedImages(imagesObj) {
+            return Object.keys(imagesObj).map(id => {
+                return { id: id, data: imagesObj[id] };
+            }).sort((a, b) => {
+                return (a.data.zOrder || 0) - (b.data.zOrder || 0);
+            });
+        }
+
+        function drawGridLines(startGridX, endGridX, startGridY, endGridY) {
+            ctx.strokeStyle = '#e5e5e5';
+            ctx.lineWidth = 1 / scale;
+            ctx.beginPath();
+            for (let x = startGridX; x <= endGridX; x++) { ctx.moveTo(x * baseGridSize, startGridY * baseGridSize); ctx.lineTo(x * baseGridSize, endGridY * baseGridSize); }
+            for (let y = startGridY; y <= endGridY; y++) { ctx.moveTo(startGridX * baseGridSize, y * baseGridSize); ctx.lineTo(endGridX * baseGridSize, y * baseGridSize); }
+            ctx.stroke();
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.save();
+            ctx.translate(canvas.width / 2 + offsetX, canvas.height / 2 + offsetY);
+            ctx.scale(scale, scale);
+
+            const startGridX = Math.floor((-canvas.width / 2 - offsetX) / scale / baseGridSize);
+            const endGridX = Math.ceil((canvas.width / 2 - offsetX) / scale / baseGridSize);
+            const startGridY = Math.floor((-canvas.height / 2 - offsetY) / scale / baseGridSize);
+            const endGridY = Math.ceil((canvas.height / 2 - offsetY) / scale / baseGridSize);
+
+            if (!toggleGridFront.checked) { drawGridLines(startGridX, endGridX, startGridY, endGridY); }
+
+            // 1. メインレイヤーの画像を描画
+            const sortedImages = getSortedImages(mapImages);
+            for (let item of sortedImages) {
+                const id = item.id;
+                const imgData = item.data;
+                if (!imageCache[id]) {
+                    imageCache[id] = new Image();
+                    imageCache[id].src = imgData.src;
+                    imageCache[id].onload = draw;
+                }
+                if (imageCache[id].complete) {
+                    ctx.save();
+                    ctx.translate(imgData.x + imgData.w / 2, imgData.y + imgData.h / 2);
+                    ctx.rotate((imgData.angle * Math.PI) / 180);
+                    ctx.drawImage(imageCache[id], -imgData.w / 2, -imgData.h / 2, imgData.w, imgData.h);
+                    ctx.restore();
+                }
+            }
+
+            // 2. メインレイヤーのピクセルを描画
+            for (let key in pixels) {
+                const [x, y] = key.split(',').map(Number);
+                ctx.fillStyle = pixels[key];
+                ctx.fillRect(x * baseGridSize, y * baseGridSize, baseGridSize + 0.5, baseGridSize + 0.5);
+            }
+
+            // 3. 重ねるレイヤー（Overlay）の描画処理
+            if (overlayMapId) {
+                ctx.save();
+                ctx.globalAlpha = parseFloat(overlayOpacity.value); // 指定された不透明度を適用
+
+                // 💡 追加：重ねる地図の画像を描画
+                const sortedOverlayImages = getSortedImages(overlayMapImages);
+                for (let item of sortedOverlayImages) {
+                    const id = item.id;
+                    const imgData = item.data;
+                    if (!imageCache[id]) {
+                        imageCache[id] = new Image();
+                        imageCache[id].src = imgData.src;
+                        imageCache[id].onload = draw;
+                    }
+                    if (imageCache[id].complete) {
+                        ctx.save();
+                        ctx.translate(imgData.x + imgData.w / 2, imgData.y + imgData.h / 2);
+                        ctx.rotate((imgData.angle * Math.PI) / 180);
+                        ctx.drawImage(imageCache[id], -imgData.w / 2, -imgData.h / 2, imgData.w, imgData.h);
+                        ctx.restore();
+                    }
+                }
+
+                // 重ねる地図のピクセルを描画
+                for (let key in overlayPixels) {
+                    const [x, y] = key.split(',').map(Number);
+                    ctx.fillStyle = overlayPixels[key];
+                    ctx.fillRect(x * baseGridSize, y * baseGridSize, baseGridSize + 0.5, baseGridSize + 0.5);
+                }
+                ctx.restore();
+            }
+
+            if (toggleGridFront.checked) { drawGridLines(startGridX, endGridX, startGridY, endGridY); }
+
+            if (toggleAxes.checked) {
+                ctx.strokeStyle = '#cccccc'; ctx.lineWidth = 2 / scale; ctx.beginPath();
+                ctx.moveTo(0, startGridY * baseGridSize); ctx.lineTo(0, endGridY * baseGridSize);
+                ctx.moveTo(baseGridSize, startGridY * baseGridSize); ctx.lineTo(baseGridSize, endGridY * baseGridSize);
+                ctx.moveTo(startGridX * baseGridSize, 0); ctx.lineTo(endGridX * baseGridSize, 0);
+                ctx.moveTo(startGridX * baseGridSize, baseGridSize); ctx.lineTo(endGridX * baseGridSize, baseGridSize);
+                ctx.stroke();
+            }
+
+            ctx.restore();
+        }
+
+        function getGridPos(e) {
+            const rect = canvas.getBoundingClientRect();
+            const worldX = (e.clientX - rect.left - canvas.width / 2 - offsetX) / scale;
+            const worldY = (e.clientY - rect.top - canvas.height / 2 - offsetY) / scale;
+            return { x: Math.floor(worldX / baseGridSize), y: Math.floor(worldY / baseGridSize) };
+        }
+
+        canvas.addEventListener('mousemove', (e) => {
+            const pos = getGridPos(e);
+            cursorCoords.style.display = 'block';
+            cursorCoords.style.left = (e.clientX + 15) + 'px';
+            cursorCoords.style.top = (e.clientY + 15) + 'px';
+            cursorCoords.innerText = `(${pos.x}, ${pos.y})`;
+
+            if (isPanning) { offsetX = e.clientX - startX; offsetY = e.clientY - startY; draw(); }
+        });
+
+        canvas.addEventListener('mousedown', (e) => { isPanning = true; startX = e.clientX - offsetX; startY = e.clientY - offsetY; });
+        window.addEventListener('mouseup', () => { isPanning = false; });
+        canvas.addEventListener('mouseleave', () => { cursorCoords.style.display = 'none'; });
+        canvas.addEventListener('contextmenu', e => e.preventDefault());
+        
+        canvas.addEventListener('wheel', (e) => { 
+            e.preventDefault(); 
+            if (e.deltaY < 0) { scale *= 1.1; } else { scale /= 1.1; } 
+            updateZoomDisplay(); draw(); 
+        }, { passive: false });
+
+        resizeCanvas();
+        updateZoomDisplay();
+    </script>
+</body>
+</html>
